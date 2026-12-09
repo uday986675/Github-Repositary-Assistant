@@ -1,12 +1,11 @@
 from pathlib import Path
 from langchain_core.tools import tool
-from .file_utils import find_file
-
-REPO_PATH = Path("repositories/langgraph")
+from langchain_core.runnables import RunnableConfig
+from .file_utils import find_file, get_configured_path
 
 
 @tool
-def read_file(file_name: str) -> str:
+def read_file(file_name: str, config: RunnableConfig) -> str:
     """
     Read and return the COMPLETE contents of a file.
 
@@ -22,14 +21,23 @@ def read_file(file_name: str) -> str:
 
     Return the exact file contents with no summary and no added commentary.
     """
+    repo_path = get_configured_path(config, "repo_path")
     file_name = file_name.replace("\\", "/")
 
     # Handle full relative paths
-    path = REPO_PATH / Path(file_name)
-    if path.exists():
-        return path.read_text(encoding="utf-8")
-    
-    matches = find_file(file_name)
+    path = (repo_path / Path(file_name)).resolve()
+    if not path.is_relative_to(repo_path):
+        return "The requested path must be inside the repository."
+
+    if path.is_file():
+        try:
+            return path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return "Cannot display binary files."
+        except OSError as exc:
+            return f"Error reading file: {exc}"
+
+    matches = find_file(file_name, repo_path)
 
     if not matches:
         return f"No file named '{file_name}' was found."

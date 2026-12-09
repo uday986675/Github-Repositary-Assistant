@@ -1,13 +1,16 @@
+from pathlib import Path
+
 from langchain_community.vectorstores import FAISS
 from embeddings import create_embeddings
 
-def create_database(chunks):
+
+def create_database(chunks, vectorstore_path: str | Path):
     embeddings = create_embeddings()
 
     vectorstore = FAISS.from_documents(
-       chunks, 
+       chunks,
        embeddings
     )
 
-    vectorstore.save_local("vectorstore")
+    vectorstore.save_local(str(vectorstore_path))
 

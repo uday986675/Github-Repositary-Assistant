@@ -5,6 +5,7 @@ import re
 from langchain_groq import ChatGroq
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.prebuilt import tools_condition, ToolNode
 from tools.find_file import find_file_tool
 from tools.read_file import read_file
@@ -18,7 +19,7 @@ load_dotenv()
 
 tools = [find_file_tool, read_file, answer_repository_question, list_files]
 
-base_model = ChatGoogleGenerativeAI(model = "gemini-3.5-flash")
+base_model = ChatGoogleGenerativeAI(model="gemini-4-hydrogen", streaming=True)
 tool_model = base_model.bind_tools(tools)
 
 # for tool in tools:
@@ -82,14 +83,14 @@ def is_file_content_request(text: str) -> bool:
 class State(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
 
-def chatbot(state: State):
+def chatbot(state: State, config: RunnableConfig):
     print("=" * 80)
     print("STATE:")
     print(state)
 
     last_message = state["messages"][-1] if state["messages"] else None
     if isinstance(last_message, ToolMessage):
-        if last_message.name == "read_file":
+        if last_message.name in {"read_file", "answer_repository_question"}:
             return {"messages": [AIMessage(content=last_message.content)]}
         
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
@@ -100,10 +101,28 @@ def chatbot(state: State):
         requested_file = extract_requested_file_name(user_text)
 
         if requested_file and is_location_request(user_text):
-            return {"messages": [AIMessage(content=find_file_tool.invoke({"file_name": requested_file}))]}
+            return {
+                "messages": [
+                    AIMessage(
+                        content=find_file_tool.invoke(
+                            {"file_name": requested_file},
+                            config=config,
+                        )
+                    )
+                ]
+            }
 
         if requested_file and is_file_content_request(user_text):
-            return {"messages": [AIMessage(content=read_file.invoke({"file_name": requested_file}))]}
+            return {
+                "messages": [
+                    AIMessage(
+                        content=read_file.invoke(
+                            {"file_name": requested_file},
+                            config=config,
+                        )
+                    )
+                ]
+            }
 
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
         model = tool_model

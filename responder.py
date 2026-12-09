@@ -1,7 +1,9 @@
 import os
 import streamlit as st
+import uuid
+from pathlib import Path
 from dotenv import load_dotenv
-from typing import Literal, TypedDict
+from typing import Iterator, Literal, TypedDict
 
 load_dotenv()
 
@@ -30,12 +32,25 @@ class AssistantResponse(TypedDict):
     language: str | None
 
 
-def process_repository(repo_url: str):
+def get_workspace_paths() -> tuple[Path, Path]:
+    workspace_id = st.session_state.setdefault(
+        "repository_workspace_id",
+        uuid.uuid4().hex,
+    )
+    workspace_path = Path(__file__).resolve().parent / "repositories" / workspace_id
+    return workspace_path / "repo", workspace_path / "vectorstore"
+
+
+def process_repository(
+    repo_url: str,
+    repo_path: Path,
+    vectorstore_path: Path,
+):
     """Clone, parse, chunk, and build vector database from a GitHub repo."""
     with st.status("🔄 Processing repository...", expanded=True) as status:
         st.write("📥 Cloning repository...")
         try:
-            clone_url(repo_url)
+            clone_url(repo_url, repo_path)
             st.write("✅ Repository cloned successfully")
         except Exception as e:
             st.error(f"❌ Failed to clone repository: {e}")
@@ -43,7 +58,7 @@ def process_repository(repo_url: str):
 
         st.write("📄 Parsing files...")
         try:
-            documents = file_parser()
+            documents = file_parser(repo_path)
             st.write(f"✅ Parsed {len(documents)} documents")
         except Exception as e:
             st.error(f"❌ Failed to parse files: {e}")
@@ -59,7 +74,7 @@ def process_repository(repo_url: str):
 
         st.write("🧠 Building vector database...")
         try:
-            create_database(chunks)
+            create_database(chunks, vectorstore_path)
             st.write("✅ Vector database built successfully")
         except Exception as e:
             st.error(f"❌ Failed to build database: {e}")
@@ -70,7 +85,9 @@ def process_repository(repo_url: str):
     return True
 
 
-from langchain_core.messages import HumanMessage
+from chat_history import ChatHistoryMessage, build_conversation_messages
+from response_content import response_content_to_text
+from response_stream import stream_graph_response
 
 def infer_language_from_filename(file_name: str | None) -> str | None:
     if not file_name or "." not in file_name:
@@ -103,22 +120,27 @@ def infer_language_from_filename(file_name: str | None) -> str | None:
     return language_map.get(extension, "text")
 
 
-def ask_question(question: str) -> AssistantResponse:
+def ask_question(
+    question: str,
+    repo_path: Path,
+    vectorstore_path: Path,
+    chat_history: list[ChatHistoryMessage],
+) -> AssistantResponse:
     try:
         result = workflow.invoke(
             {
                 "messages": [
-                    HumanMessage(content=question)
+                    *build_conversation_messages(chat_history, question)
                 ]
-            }
+            },
+            config={
+                "configurable": {
+                    "repo_path": str(repo_path),
+                    "vectorstore_path": str(vectorstore_path),
+                }
+            },
         )
-        content = result["messages"][-1].content
-        if isinstance(content, list):
-            text = ""
-            for block in content:
-                if block.get("type") == "text":
-                    text += block.get("text", "")
-            content = text
+        content = response_content_to_text(result["messages"][-1].content)
 
         requested_file = extract_requested_file_name(question)
 
@@ -143,6 +165,26 @@ def ask_question(question: str) -> AssistantResponse:
         }
 
 
+def stream_question(
+    question: str,
+    repo_path: Path,
+    vectorstore_path: Path,
+    chat_history: list[ChatHistoryMessage],
+) -> Iterator[str]:
+    return stream_graph_response(
+        workflow,
+        {
+            "messages": build_conversation_messages(chat_history, question),
+        },
+        config={
+            "configurable": {
+                "repo_path": str(repo_path),
+                "vectorstore_path": str(vectorstore_path),
+            }
+        },
+    )
+
+
 # ===== STREAMLIT UI =====
 
 st.title("🤖 GitHub Repository Assistant")
@@ -164,9 +206,16 @@ with st.sidebar:
         clear_btn = st.button("🗑️ Clear Session", use_container_width=True)
 
     if clear_btn:
-        for key in ["repo_processed", "messages"]:
+        for key in [
+            "repo_processed",
+            "messages",
+            "repo_url",
+            "repo_path",
+            "vectorstore_path",
+        ]:
             if key in st.session_state:
                 del st.session_state[key]
+        st.session_state["repository_workspace_id"] = uuid.uuid4().hex
         st.rerun()
 
     st.divider()
@@ -183,10 +232,14 @@ if process_btn:
     if not repo_url:
         st.error("⚠️ Please enter a GitHub repository URL")
     else:
-        success = process_repository(repo_url)
+        st.session_state["repo_processed"] = False
+        repo_path, vectorstore_path = get_workspace_paths()
+        success = process_repository(repo_url, repo_path, vectorstore_path)
         if success:
             st.session_state["repo_processed"] = True
             st.session_state["repo_url"] = repo_url
+            st.session_state["repo_path"] = str(repo_path)
+            st.session_state["vectorstore_path"] = str(vectorstore_path)
 
 # --- Chat interface ---
 if st.session_state.get("repo_processed"):
@@ -213,12 +266,44 @@ if st.session_state.get("repo_processed"):
 
         # Generate assistant response
         with st.chat_message("assistant"):
-            with st.spinner("Thinking..."):
-                answer = ask_question(prompt)
-            if answer["render_mode"] == "code":
-                st.code(answer["content"], language=answer["language"] or "text")
+            requested_file = extract_requested_file_name(prompt)
+            is_code_request = (
+                requested_file is not None and is_file_content_request(prompt)
+            )
+            if is_code_request:
+                with st.spinner("Reading file..."):
+                    answer = ask_question(
+                        prompt,
+                        Path(st.session_state["repo_path"]),
+                        Path(st.session_state["vectorstore_path"]),
+                        st.session_state.messages[:-1],
+                    )
+                if answer["render_mode"] == "code":
+                    st.code(answer["content"], language=answer["language"] or "text")
+                else:
+                    st.markdown(answer["content"])
             else:
-                st.markdown(answer["content"])
+                try:
+                    content = st.write_stream(
+                        stream_question(
+                            prompt,
+                            Path(st.session_state["repo_path"]),
+                            Path(st.session_state["vectorstore_path"]),
+                            st.session_state.messages[:-1],
+                        )
+                    )
+                    answer = {
+                        "content": content,
+                        "render_mode": "markdown",
+                        "language": None,
+                    }
+                except Exception as e:
+                    answer = {
+                        "content": f"Error: {e}",
+                        "render_mode": "markdown",
+                        "language": None,
+                    }
+                    st.error(answer["content"])
 
         st.session_state.messages.append({
             "role": "assistant",

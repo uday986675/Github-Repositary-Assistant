@@ -1,10 +1,10 @@
-from pathlib import Path
 from langchain_core.tools import tool
+from langchain_core.runnables import RunnableConfig
+from .file_utils import get_configured_path
 
-REPO_PATH = Path("repositories/langgraph")
 
 @tool
-def list_files(extension : str) -> list:
+def list_files(extension: str, config: RunnableConfig) -> list[str]:
     """
     List all files in the repository matching a given file extension.
 
@@ -33,9 +33,14 @@ def list_files(extension : str) -> list:
     """
     matches = []
     extension = extension.lstrip('.')
+    repo_path = get_configured_path(config, "repo_path")
 
-    for file in REPO_PATH.rglob('*'):
-        if file.is_file() and file.suffix == f".{extension}":
+    for file in repo_path.rglob('*'):
+        if (
+            file.is_file()
+            and file.suffix == f".{extension}"
+            and file.resolve().is_relative_to(repo_path)
+        ):
             matches.append(str(file))
 
     return matches

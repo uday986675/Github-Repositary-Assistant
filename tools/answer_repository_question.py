@@ -1,8 +1,9 @@
 from langchain_core.tools import tool
-from .file_utils import retrieve, generate
+from langchain_core.runnables import RunnableConfig
+from .file_utils import retrieve, generate, get_configured_path
 
 @tool
-def answer_repository_question(question : str) -> str:
+def answer_repository_question(question: str, config: RunnableConfig) -> str:
     """
     Answer high-level questions about the repository.
 
@@ -19,5 +20,6 @@ def answer_repository_question(question : str) -> str:
     - print the contents of a file
     - read app.py
     """
-    context = retrieve(question)
+    vectorstore_path = get_configured_path(config, "vectorstore_path")
+    context = retrieve(question, vectorstore_path)
     return generate(question, context=context)
