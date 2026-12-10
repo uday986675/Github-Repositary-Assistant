@@ -84,10 +84,6 @@ class State(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
 
 def chatbot(state: State, config: RunnableConfig):
-    print("=" * 80)
-    print("STATE:")
-    print(state)
-
     last_message = state["messages"][-1] if state["messages"] else None
     if isinstance(last_message, ToolMessage):
         if last_message.name in {"read_file", "answer_repository_question"}:
@@ -130,15 +126,7 @@ def chatbot(state: State, config: RunnableConfig):
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
         model = tool_model
 
-    print("\nMESSAGES SENT TO MODEL:")
-    for msg in messages:
-        print(type(msg).__name__, ":", msg)
-
     response = model.invoke(messages)
-
-    print("\nMODEL RESPONSE:")
-    print(response)
-    print("TOOL CALLS:", response.tool_calls)
 
     return {"messages": [response]}
 

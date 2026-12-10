@@ -187,23 +187,29 @@ def stream_question(
 
 # ===== STREAMLIT UI =====
 
-st.title("🤖 GitHub Repository Assistant")
-st.markdown("Clone any GitHub repository, build a vector database from its code, and ask questions about it.")
-
 # --- Sidebar: Repository configuration ---
 with st.sidebar:
-    st.header("📦 Repository Setup")
+    st.header(":material/folder_open: Repository")
+    st.caption("Connect a GitHub repository to start exploring its code.")
     repo_url = st.text_input(
         "GitHub Repository URL",
         placeholder="https://github.com/username/repo",
-        help="Enter the full URL of the GitHub repository you want to analyze"
+        help="Enter the full URL of the GitHub repository you want to analyze",
     )
 
-    col1, col2 = st.columns([1, 1])
-    with col1:
-        process_btn = st.button("🚀 Process Repository", use_container_width=True)
-    with col2:
-        clear_btn = st.button("🗑️ Clear Session", use_container_width=True)
+    with st.container(horizontal=True):
+        process_btn = st.button(
+            "Process repository",
+            type="primary",
+            icon=":material/rocket_launch:",
+            width="stretch",
+        )
+        clear_btn = st.button(
+            "Clear",
+            icon=":material/delete:",
+            help="Clear the current repository and conversation",
+            width="content",
+        )
 
     if clear_btn:
         for key in [
@@ -218,19 +224,21 @@ with st.sidebar:
         st.session_state["repository_workspace_id"] = uuid.uuid4().hex
         st.rerun()
 
-    st.divider()
-    st.markdown("### ℹ️ How it works")
-    st.markdown("""
-    1. **Enter** a GitHub repository URL
-    2. **Click** "Process Repository" to clone and index the code
-    3. **Ask** questions about the repository in natural language
-    4. **Get** answers grounded in the actual codebase
-    """)
+    with st.expander("How it works", icon=":material/info:"):
+        st.markdown(
+            "1. Clone the repository\n"
+            "2. Index its source files\n"
+            "3. Ask questions and get answers grounded in the code"
+        )
 
 # --- Main area ---
+st.markdown(":small[:material/code: CODEBASE ASSISTANT]")
+st.title("Understand any repository")
+st.caption("Explore code, find key files, and get answers grounded in the source.")
+
 if process_btn:
     if not repo_url:
-        st.error("⚠️ Please enter a GitHub repository URL")
+        st.error("Enter a GitHub repository URL to get started.")
     else:
         st.session_state["repo_processed"] = False
         repo_path, vectorstore_path = get_workspace_paths()
@@ -243,7 +251,12 @@ if process_btn:
 
 # --- Chat interface ---
 if st.session_state.get("repo_processed"):
-    st.success(f"✅ Repository ready! Ask anything about the code.")
+    st.badge(
+        "Repository indexed",
+        icon=":material/check_circle:",
+        color="green",
+    )
+    st.caption(st.session_state["repo_url"])
 
     # Initialize chat history
     if "messages" not in st.session_state:
@@ -251,14 +264,35 @@ if st.session_state.get("repo_processed"):
 
     # Display chat history
     for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
+        avatar = (
+            ":material/person:"
+            if message["role"] == "user"
+            else ":material/smart_toy:"
+        )
+        with st.chat_message(message["role"], avatar=avatar):
             if message.get("render_mode") == "code":
                 st.code(message["content"], language=message.get("language") or "text")
             else:
                 st.markdown(message["content"])
 
+    suggested_prompt = None
+    if not st.session_state.messages:
+        st.markdown("#### Start with a question")
+        suggested_prompt = st.pills(
+            "Try asking",
+            [
+                "What does this project do?",
+                "Show me the main entry point",
+                "How are the key modules connected?",
+                "Where is error handling implemented?",
+            ],
+            label_visibility="collapsed",
+        )
+
     # Chat input
-    if prompt := st.chat_input("Ask a question about the repository..."):
+    prompt = st.chat_input("Ask anything about the code...")
+    prompt = prompt or suggested_prompt
+    if prompt:
         # Add user message
         st.session_state.messages.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
@@ -283,21 +317,32 @@ if st.session_state.get("repo_processed"):
                 else:
                     st.markdown(answer["content"])
             else:
+                thinking_placeholder = st.empty()
+                thinking_placeholder.markdown("_Thinking..._")
+
+                def response_chunks():
+                    first_chunk = True
+                    for chunk in stream_question(
+                        prompt,
+                        Path(st.session_state["repo_path"]),
+                        Path(st.session_state["vectorstore_path"]),
+                        st.session_state.messages[:-1],
+                    ):
+                        if first_chunk:
+                            thinking_placeholder.empty()
+                            first_chunk = False
+                        yield chunk
+
                 try:
-                    content = st.write_stream(
-                        stream_question(
-                            prompt,
-                            Path(st.session_state["repo_path"]),
-                            Path(st.session_state["vectorstore_path"]),
-                            st.session_state.messages[:-1],
-                        )
-                    )
+                    content = st.write_stream(response_chunks())
+                    thinking_placeholder.empty()
                     answer = {
                         "content": content,
                         "render_mode": "markdown",
                         "language": None,
                     }
                 except Exception as e:
+                    thinking_placeholder.empty()
                     answer = {
                         "content": f"Error: {e}",
                         "render_mode": "markdown",
@@ -313,21 +358,23 @@ if st.session_state.get("repo_processed"):
         })
 
 else:
-    st.info("👈 Enter a GitHub repository URL in the sidebar and click **Process Repository** to get started.")
+    with st.container(border=True):
+        st.subheader("Your next codebase, made searchable")
+        st.write(
+            "Paste a public GitHub repository URL in the sidebar. "
+            "Once it is indexed, ask questions in plain language and explore "
+            "the relevant code."
+        )
 
-    # Show a placeholder illustration / explanation
-    st.markdown("""
-    ---
-    ### 🚀 Ready to explore any GitHub repository
+        steps = st.columns(3)
+        with steps[0]:
+            st.markdown(":material/cloud_download: **Connect**")
+            st.caption("Clone a public GitHub repository.")
+        with steps[1]:
+            st.markdown(":material/database: **Index**")
+            st.caption("Build a searchable map of its source files.")
+        with steps[2]:
+            st.markdown(":material/forum: **Ask**")
+            st.caption("Get contextual answers about how it works.")
 
-    This tool lets you:
-    - **Clone** any public GitHub repository
-    - **Index** its source code into a searchable vector database
-    - **Answer** questions about the code using AI
-
-    **Example questions you can ask:**
-    - *"What does the main function do?"*
-    - *"How is authentication handled?"*
-    - *"What are the key classes and their relationships?"*
-    - *"Find all API endpoint definitions"*
-    """)
+    st.caption("Start by entering a repository URL in the sidebar.")
